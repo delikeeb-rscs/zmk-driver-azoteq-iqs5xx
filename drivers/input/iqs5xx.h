@@ -80,12 +80,9 @@
 #define IQS5XX_SWIPE_UP BIT(4)
 #define IQS5XX_SWIPE_DOWN BIT(5)
 
-// Time in ms, 2 registers wide.
-// Hold time + tap time is used as
-// a threshold for the press and
-// hold gesture.
+// Gesture times in ms, each 2 registers wide.
+#define IQS5XX_TAP_TIME 0x06B9
 #define IQS5XX_HOLD_TIME 0x06BD
-// TODO: Make hold time configurable with KConfig.
 
 // Mouse button helpers.
 #define LEFT_BUTTON_BIT BIT(0)
@@ -120,12 +117,18 @@ struct iqs5xx_config {
     bool one_finger_tap;
     bool press_and_hold;
     bool two_finger_tap;
+    uint16_t tap_time_ms;
     uint16_t press_and_hold_time;
+    uint16_t drag_release_delay_ms;
 
     // Scrolling configuration.
     bool scroll;
     bool natural_scroll_x;
     bool natural_scroll_y;
+    uint16_t scroll_divisor;
+    uint16_t scroll_axis_lock_threshold;
+    uint16_t scroll_accel_threshold;
+    uint16_t scroll_accel_percent;
 
     // Axes configuration.
     bool switch_xy;
@@ -143,19 +146,33 @@ struct iqs5xx_config {
     uint16_t pointer_scale_percent;
 };
 
+enum iqs5xx_drag_state {
+    IQS5XX_DRAG_IDLE,
+    IQS5XX_DRAG_ACTIVE,
+    IQS5XX_DRAG_GRACE,
+};
+
+enum iqs5xx_scroll_axis {
+    IQS5XX_SCROLL_AXIS_NONE,
+    IQS5XX_SCROLL_AXIS_X,
+    IQS5XX_SCROLL_AXIS_Y,
+};
+
 struct iqs5xx_data {
     const struct device *dev;
     struct gpio_callback rdy_cb;
     struct k_work work;
     struct k_work_delayable button_release_work;
+    struct k_work_delayable drag_release_work;
     // TODO: Pack flags into a bitfield to save space.
     bool initialized;
     // Flag to indicate if the button was pressed in a previous cycle.
     uint8_t buttons_pressed;
-    bool active_hold;
+    enum iqs5xx_drag_state drag_state;
+    enum iqs5xx_scroll_axis scroll_axis;
     // Scroll accumulators.
-    int16_t scroll_x_acc;
-    int16_t scroll_y_acc;
+    int32_t scroll_x_acc;
+    int32_t scroll_y_acc;
 
     // Q8 fixed-point pointer smoothing state.
     int32_t motion_x_q8;

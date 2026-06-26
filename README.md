@@ -21,7 +21,7 @@ Feel free to send a pull request if you test with any of the following models:
 - Trackpad movement.
 - Single finger tap: Reported as a left click.
 - Two finger tap: Reported as a right click.
-- Press and hold: Reported as a continuos left click (allows click and drag).
+- Press and hold: Reported as a continuous left click, with optional lift-and-resume drag.
 - Vertical scroll.
 - Horizontal scroll.
 
@@ -54,15 +54,25 @@ Feel free to send a pull request if you test with any of the following models:
          */
         one-finger-tap;
         press-and-hold;
-        press-and-hold-time = <250>;
+        tap-time-ms = <150>;
+        press-and-hold-time = <20>;
+        drag-release-delay-ms = <300>;
         two-finger-tap;
 
         scroll;
         natural-scroll-y;
         natural-scroll-x;
+        scroll-divisor = <32>;
+        scroll-axis-lock-threshold = <6>;
+        scroll-accel-threshold = <18>;
+        scroll-accel-percent = <140>;
 
-        bottom-beta = <5>;
-        stationary-threshold = <5>;
+        bottom-beta = <3>;
+        stationary-threshold = <2>;
+        motion-filter-alpha = <96>;
+        motion-filter-alpha-fast = <224>;
+        motion-filter-threshold = <10>;
+        pointer-scale-percent = <90>;
 
         switch-xy;
     };
