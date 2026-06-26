@@ -18,19 +18,15 @@
 
 LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
 
-static int iqs5xx_read_reg16(const struct device *dev, uint16_t reg, uint16_t *val) {
+static int iqs5xx_read_regs(const struct device *dev, uint16_t reg, uint8_t *buf, size_t len) {
     const struct iqs5xx_config *config = dev->config;
-    uint8_t buf[2];
     uint8_t reg_buf[2] = {reg >> 8, reg & 0xFF};
-    int ret;
 
-    ret = i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), buf, sizeof(buf));
-    if (ret < 0) {
-        return ret;
-    }
+    return i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), buf, len);
+}
 
-    *val = (buf[0] << 8) | buf[1];
-    return 0;
+static int16_t iqs5xx_get_be16(const uint8_t *buf) {
+    return (int16_t)(((uint16_t)buf[0] << 8) | buf[1]);
 }
 
 static int iqs5xx_write_reg16(const struct device *dev, uint16_t reg, uint16_t val) {
@@ -38,13 +34,6 @@ static int iqs5xx_write_reg16(const struct device *dev, uint16_t reg, uint16_t v
     uint8_t buf[4] = {reg >> 8, reg & 0xFF, val >> 8, val & 0xFF};
 
     return i2c_write_dt(&config->i2c, buf, sizeof(buf));
-}
-
-static int iqs5xx_read_reg8(const struct device *dev, uint16_t reg, uint8_t *val) {
-    const struct iqs5xx_config *config = dev->config;
-    uint8_t reg_buf[2] = {reg >> 8, reg & 0xFF};
-
-    return i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), val, 1);
 }
 
 static int iqs5xx_write_reg8(const struct device *dev, uint16_t reg, uint8_t val) {
@@ -61,6 +50,57 @@ static int iqs5xx_end_comm_window(const struct device *dev) {
     return i2c_write_dt(&config->i2c, buf, sizeof(buf));
 }
 
+static int32_t iqs5xx_abs32(int32_t value) { return value < 0 ? -value : value; }
+
+static uint16_t iqs5xx_clamp_alpha(uint16_t alpha) {
+    if (alpha == 0) {
+        return 1;
+    }
+
+    return alpha > 256 ? 256 : alpha;
+}
+
+static void iqs5xx_reset_motion_filter(struct iqs5xx_data *data) {
+    data->motion_x_q8 = 0;
+    data->motion_y_q8 = 0;
+    data->motion_x_remainder_q8 = 0;
+    data->motion_y_remainder_q8 = 0;
+}
+
+static int32_t iqs5xx_smooth_axis(const struct iqs5xx_config *config, int16_t raw,
+                                  int32_t *filtered_q8, int32_t *remainder_q8) {
+    uint16_t alpha = iqs5xx_clamp_alpha(config->motion_filter_alpha);
+    uint16_t fast_alpha = iqs5xx_clamp_alpha(config->motion_filter_alpha_fast);
+
+    if (iqs5xx_abs32(raw) >= config->motion_filter_threshold && fast_alpha > alpha) {
+        alpha = fast_alpha;
+    }
+
+    int32_t target_q8 = (int32_t)raw * 256;
+
+    if (alpha >= 256) {
+        *filtered_q8 = target_q8;
+    } else {
+        *filtered_q8 += ((target_q8 - *filtered_q8) * alpha) / 256;
+    }
+
+    if (raw == 0 && iqs5xx_abs32(*filtered_q8) < 64) {
+        *filtered_q8 = 0;
+    }
+
+    int32_t scaled_q8 = (*filtered_q8 * config->pointer_scale_percent) / 100;
+    int32_t report_q8 = scaled_q8 + *remainder_q8;
+    int32_t report = report_q8 / 256;
+
+    *remainder_q8 = report_q8 - (report * 256);
+
+    if (raw == 0 && report == 0 && *filtered_q8 == 0) {
+        *remainder_q8 = 0;
+    }
+
+    return report;
+}
+
 static void iqs5xx_button_release_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct iqs5xx_data *data = CONTAINER_OF(dwork, struct iqs5xx_data, button_release_work);
@@ -68,8 +108,8 @@ static void iqs5xx_button_release_work_handler(struct k_work *work) {
     // TODO: This loop should only deactivate one button.
     // Log a warning when that is not the case.
     for (int i = 0; i < 3; i++) {
-        LOG_INF("Releasing synthetic button");
         if (data->buttons_pressed & BIT(i)) {
+            LOG_DBG("Releasing synthetic button");
             input_report_key(data->dev, INPUT_BTN_0 + i, 0, true, K_FOREVER);
             // Turn off the bit.
             // NOTE: This is a potential race.
@@ -82,33 +122,21 @@ static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
     const struct iqs5xx_config *config = dev->config;
-    uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1, num_fingers;
+    uint8_t event_buf[4];
+    uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1;
     int ret;
 
-    // Read system info registers.
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &sys_info_0);
+    // Gesture and system info registers are contiguous.
+    ret = iqs5xx_read_regs(dev, IQS5XX_GESTURE_EVENTS_0, event_buf, sizeof(event_buf));
     if (ret < 0) {
-        LOG_ERR("Failed to read system info 0: %d", ret);
+        LOG_ERR("Failed to read event state: %d", ret);
         goto end_comm;
     }
 
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_1, &sys_info_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read system info 1: %d", ret);
-        goto end_comm;
-    }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_0, &gesture_events_0);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events: %d", ret);
-        goto end_comm;
-    }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_1, &gesture_events_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events 1: %d", ret);
-        goto end_comm;
-    }
+    gesture_events_0 = event_buf[0];
+    gesture_events_1 = event_buf[1];
+    sys_info_0 = event_buf[2];
+    sys_info_1 = event_buf[3];
 
     // Handle reset indication.
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
@@ -126,6 +154,10 @@ static void iqs5xx_work_handler(struct k_work *work) {
         data->scroll_y_acc = 0;
     }
 
+    if (!tp_movement) {
+        iqs5xx_reset_motion_filter(data);
+    }
+
     uint16_t button_code;
     bool button_pressed = false;
     if (gesture_events_0 & IQS5XX_SINGLE_TAP) {
@@ -139,19 +171,19 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool hold_became_active = (gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
     bool hold_released = !(gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
-    int16_t rel_x, rel_y;
+    int16_t rel_x = 0;
+    int16_t rel_y = 0;
     if (tp_movement || scroll) {
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_X, (uint16_t *)&rel_x);
+        uint8_t rel_buf[4];
+
+        ret = iqs5xx_read_regs(dev, IQS5XX_REL_X, rel_buf, sizeof(rel_buf));
         if (ret < 0) {
-            LOG_ERR("Failed to read relative X: %d", ret);
+            LOG_ERR("Failed to read relative movement: %d", ret);
             goto end_comm;
         }
 
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_Y, (uint16_t *)&rel_y);
-        if (ret < 0) {
-            LOG_ERR("Failed to read relative Y: %d", ret);
-            goto end_comm;
-        }
+        rel_x = iqs5xx_get_be16(&rel_buf[0]);
+        rel_y = iqs5xx_get_be16(&rel_buf[2]);
     }
 
     // Handle movement and gestures.
@@ -209,15 +241,14 @@ static void iqs5xx_work_handler(struct k_work *work) {
             goto end_comm;
         }
     } else if (tp_movement) {
-        ret = iqs5xx_read_reg8(dev, IQS5XX_NUM_FINGERS, &num_fingers);
-        if (ret < 0) {
-            LOG_ERR("Failed to read number of fingers: %d", ret);
-            goto end_comm;
-        }
+        int32_t smooth_x = iqs5xx_smooth_axis(config, rel_x, &data->motion_x_q8,
+                                             &data->motion_x_remainder_q8);
+        int32_t smooth_y = iqs5xx_smooth_axis(config, rel_y, &data->motion_y_q8,
+                                             &data->motion_y_remainder_q8);
 
-        if (rel_x != 0 || rel_y != 0) {
-            input_report_rel(dev, INPUT_REL_X, rel_x, false, K_FOREVER);
-            input_report_rel(dev, INPUT_REL_Y, rel_y, true, K_FOREVER);
+        if (smooth_x != 0 || smooth_y != 0) {
+            input_report_rel(dev, INPUT_REL_X, smooth_x, false, K_FOREVER);
+            input_report_rel(dev, INPUT_REL_Y, smooth_y, true, K_FOREVER);
         }
     }
 
@@ -419,6 +450,10 @@ static int iqs5xx_init(const struct device *dev) {
         .flip_y = DT_INST_PROP(n, flip_y),                                                         \
         .bottom_beta = DT_INST_PROP_OR(n, bottom_beta, 5),                                         \
         .stationary_threshold = DT_INST_PROP_OR(n, stationary_threshold, 5),                       \
+        .motion_filter_alpha = DT_INST_PROP_OR(n, motion_filter_alpha, 96),                        \
+        .motion_filter_alpha_fast = DT_INST_PROP_OR(n, motion_filter_alpha_fast, 224),             \
+        .motion_filter_threshold = DT_INST_PROP_OR(n, motion_filter_threshold, 10),                 \
+        .pointer_scale_percent = DT_INST_PROP_OR(n, pointer_scale_percent, 100),                   \
     };                                                                                             \
     DEVICE_DT_INST_DEFINE(n, iqs5xx_init, NULL, &iqs5xx_data_##n, &iqs5xx_config_##n, POST_KERNEL, \
                           CONFIG_INPUT_INIT_PRIORITY, NULL);

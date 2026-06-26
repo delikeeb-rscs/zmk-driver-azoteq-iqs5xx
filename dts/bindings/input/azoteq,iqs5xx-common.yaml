@@ -61,3 +61,27 @@ properties:
     description: |
       How far a finger must move (in pixels) to not be considered stationary.
     default: 5
+
+  motion-filter-alpha:
+    type: int
+    description: |
+      Low-speed host-side pointer smoothing alpha in Q8.
+      1: smoothest and laggiest. 256: no host-side smoothing.
+    default: 96
+
+  motion-filter-alpha-fast:
+    type: int
+    description: |
+      Host-side pointer smoothing alpha used for larger deltas.
+      1: smoothest and laggiest. 256: no host-side smoothing.
+    default: 224
+
+  motion-filter-threshold:
+    type: int
+    description: "Raw relative movement threshold where fast alpha is used"
+    default: 10
+
+  pointer-scale-percent:
+    type: int
+    description: "Percent scale applied to pointer movement after smoothing"
+    default: 100

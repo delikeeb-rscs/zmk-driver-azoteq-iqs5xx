@@ -135,6 +135,12 @@ struct iqs5xx_config {
     // Sensitivity. configuration.
     uint8_t bottom_beta;
     uint8_t stationary_threshold;
+
+    // Host-side pointer smoothing.
+    uint16_t motion_filter_alpha;
+    uint16_t motion_filter_alpha_fast;
+    uint16_t motion_filter_threshold;
+    uint16_t pointer_scale_percent;
 };
 
 struct iqs5xx_data {
@@ -150,4 +156,10 @@ struct iqs5xx_data {
     // Scroll accumulators.
     int16_t scroll_x_acc;
     int16_t scroll_y_acc;
+
+    // Q8 fixed-point pointer smoothing state.
+    int32_t motion_x_q8;
+    int32_t motion_y_q8;
+    int32_t motion_x_remainder_q8;
+    int32_t motion_y_remainder_q8;
 };
