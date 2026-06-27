@@ -68,7 +68,8 @@ static void iqs5xx_reset_motion_filter(struct iqs5xx_data *data) {
 }
 
 static int32_t iqs5xx_smooth_axis(const struct iqs5xx_config *config, int16_t raw,
-                                  int32_t *filtered_q8, int32_t *remainder_q8) {
+                                  uint16_t scale_percent, int32_t *filtered_q8,
+                                  int32_t *remainder_q8) {
     uint16_t alpha = iqs5xx_clamp_alpha(config->motion_filter_alpha);
     uint16_t fast_alpha = iqs5xx_clamp_alpha(config->motion_filter_alpha_fast);
 
@@ -88,7 +89,7 @@ static int32_t iqs5xx_smooth_axis(const struct iqs5xx_config *config, int16_t ra
         *filtered_q8 = 0;
     }
 
-    int64_t scaled_q8 = ((int64_t)*filtered_q8 * config->pointer_scale_percent) / 100;
+    int64_t scaled_q8 = ((int64_t)*filtered_q8 * scale_percent) / 100;
     int64_t report_q8 = scaled_q8 + *remainder_q8;
     int32_t report = (int32_t)(report_q8 / 256);
 
@@ -99,6 +100,21 @@ static int32_t iqs5xx_smooth_axis(const struct iqs5xx_config *config, int16_t ra
     }
 
     return report;
+}
+
+static uint16_t iqs5xx_pointer_scale_percent(const struct iqs5xx_config *config, int16_t rel_x,
+                                             int16_t rel_y) {
+    int32_t magnitude = MAX(iqs5xx_abs32(rel_x), iqs5xx_abs32(rel_y));
+    uint16_t threshold = config->pointer_scale_threshold;
+
+    if (threshold == 0 || magnitude >= threshold) {
+        return config->pointer_scale_percent_fast;
+    }
+
+    int64_t scale_range =
+        (int32_t)config->pointer_scale_percent_fast - (int32_t)config->pointer_scale_percent_slow;
+
+    return config->pointer_scale_percent_slow + (scale_range * magnitude) / threshold;
 }
 
 static void iqs5xx_release_synthetic_buttons(struct iqs5xx_data *data) {
@@ -276,10 +292,11 @@ static void iqs5xx_process_scroll(const struct device *dev, int16_t rel_x, int16
 static void iqs5xx_report_pointer(const struct device *dev, int16_t rel_x, int16_t rel_y) {
     const struct iqs5xx_config *config = dev->config;
     struct iqs5xx_data *data = dev->data;
-    int32_t smooth_x =
-        iqs5xx_smooth_axis(config, rel_x, &data->motion_x_q8, &data->motion_x_remainder_q8);
-    int32_t smooth_y =
-        iqs5xx_smooth_axis(config, rel_y, &data->motion_y_q8, &data->motion_y_remainder_q8);
+    uint16_t scale_percent = iqs5xx_pointer_scale_percent(config, rel_x, rel_y);
+    int32_t smooth_x = iqs5xx_smooth_axis(config, rel_x, scale_percent, &data->motion_x_q8,
+                                          &data->motion_x_remainder_q8);
+    int32_t smooth_y = iqs5xx_smooth_axis(config, rel_y, scale_percent, &data->motion_y_q8,
+                                          &data->motion_y_remainder_q8);
     int ret;
 
     if (smooth_x != 0) {
@@ -636,7 +653,11 @@ static int iqs5xx_init(const struct device *dev) {
         .motion_filter_alpha = DT_INST_PROP_OR(n, motion_filter_alpha, 96),                        \
         .motion_filter_alpha_fast = DT_INST_PROP_OR(n, motion_filter_alpha_fast, 224),             \
         .motion_filter_threshold = DT_INST_PROP_OR(n, motion_filter_threshold, 10),                \
-        .pointer_scale_percent = DT_INST_PROP_OR(n, pointer_scale_percent, 100),                   \
+        .pointer_scale_percent_slow = DT_INST_PROP_OR(                                             \
+            n, pointer_scale_percent_slow, DT_INST_PROP_OR(n, pointer_scale_percent, 100)),        \
+        .pointer_scale_percent_fast = DT_INST_PROP_OR(                                             \
+            n, pointer_scale_percent_fast, DT_INST_PROP_OR(n, pointer_scale_percent, 100)),        \
+        .pointer_scale_threshold = DT_INST_PROP_OR(n, pointer_scale_threshold, 10),                \
     };                                                                                             \
     DEVICE_DT_INST_DEFINE(n, iqs5xx_init, NULL, &iqs5xx_data_##n, &iqs5xx_config_##n, POST_KERNEL, \
                           CONFIG_INPUT_INIT_PRIORITY, NULL);

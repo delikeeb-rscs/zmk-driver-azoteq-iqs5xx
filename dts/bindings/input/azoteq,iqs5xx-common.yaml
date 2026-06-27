@@ -118,5 +118,24 @@ properties:
 
   pointer-scale-percent:
     type: int
-    description: "Percent scale applied to pointer movement after smoothing"
+    description: |
+      Legacy percent scale applied to pointer movement after smoothing. This is
+      used as the fallback for both slow and fast scale when their properties
+      are omitted.
     default: 100
+
+  pointer-scale-percent-slow:
+    type: int
+    description: "Pointer scale at zero raw movement; falls back to pointer-scale-percent"
+
+  pointer-scale-percent-fast:
+    type: int
+    description: "Pointer scale at or above pointer-scale-threshold; falls back to pointer-scale-percent"
+
+  pointer-scale-threshold:
+    type: int
+    description: |
+      Raw two-axis movement magnitude where pointer-scale-percent-fast is
+      reached. Scale is interpolated below this threshold. Set to 0 to always
+      use the fast scale.
+    default: 10

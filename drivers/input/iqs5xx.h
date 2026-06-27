@@ -143,7 +143,9 @@ struct iqs5xx_config {
     uint16_t motion_filter_alpha;
     uint16_t motion_filter_alpha_fast;
     uint16_t motion_filter_threshold;
-    uint16_t pointer_scale_percent;
+    uint16_t pointer_scale_percent_slow;
+    uint16_t pointer_scale_percent_fast;
+    uint16_t pointer_scale_threshold;
 };
 
 enum iqs5xx_drag_state {
