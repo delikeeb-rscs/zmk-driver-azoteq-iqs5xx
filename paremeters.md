@@ -101,19 +101,48 @@ Omitting the property disables that feature.
 
 ### `one-finger-tap`
 
-Enables the IQS5xx single-tap recognizer and reports a valid tap as a left
-mouse click.
+Enables the IQS5xx hardware single-tap recognizer.
 
 ```dts
 one-finger-tap;
 ```
 
 The IQS5xx reports a tap only after the finger is released. The touch must end
-within `tap-time-ms` and remain inside the chip's tap-distance limit. Tap
-distance is currently not exposed by this driver.
+within `tap-time-ms` and remain inside the chip's Tap distance limit.
 
-A synthetic click is held for 100 ms so ZMK and the host reliably observe both
-the press and release.
+Without `tap-to-drag`, a valid tap is reported immediately as one left click.
+With `tap-to-drag`, the driver validates movement and delays the click while
+checking for a second touch.
+
+### `tap-to-drag`
+
+Enables the driver-owned tap decision state machine. It requires
+`one-finger-tap`.
+
+```dts
+one-finger-tap;
+tap-to-drag;
+```
+
+The behavior is:
+
+1. A one-finger contact is tracked using absolute coordinates.
+2. Motion stays in a small fixed buffer while the contact can still be a tap.
+3. Excess movement invalidates the tap and replays the original raw samples
+   through the normal pointer filter.
+4. A valid first tap waits for `tap-drag-window-ms` before becoming a click.
+5. A nearby second touch must remain stationary for
+   `tap-drag-stationary-ms`.
+6. Movement after that confirmation sends button-down first, replays buffered
+   motion, and enters the existing drag state.
+7. A static second tap reports a double click.
+
+This mode takes precedence over `press-and-hold`. The driver does not enable
+the IQS5xx hardware hold recognizer while software tap-to-drag is active, so
+only one mechanism owns the left button.
+
+There is no polling. Finger transitions and absolute-coordinate changes already
+generate IQS5xx trackpad events.
 
 ### `two-finger-tap`
 
@@ -128,20 +157,23 @@ Both fingers must satisfy the chip's gesture rules.
 
 ### `press-and-hold`
 
-Enables the IQS5xx press-and-hold gesture. Once recognized, the driver holds
-the left mouse button while pointer movement continues.
+Enables the legacy IQS5xx hardware press-and-hold gesture. Once recognized, the
+driver holds the left mouse button while pointer movement continues.
 
 ```dts
 press-and-hold;
 ```
 
-This is the gesture that starts a drag. It is separate from
-`drag-release-delay-ms`, which controls what happens after a drag has already
-started.
+This starts a drag only when `tap-to-drag` is absent. When both properties are
+present, tap-to-drag owns drag recognition and the hardware hold gesture is not
+enabled.
 
 The finger must remain within the IQS5xx tap-distance limit until the hold is
 recognized. Moving too far too early cancels press-and-hold and turns the
 interaction into ordinary pointer movement.
+
+`drag-release-delay-ms` remains independent and applies after either drag
+mechanism has started.
 
 ### `scroll`
 
@@ -182,6 +214,104 @@ Effects:
 - Higher values make taps easier but delay press-and-hold.
 
 This value is shared by one-finger tap, two-finger tap, and press-and-hold.
+
+### `tap-movement-threshold`
+
+**Driver default:** `10` trackpad pixels
+
+This is the maximum accumulated movement allowed while a contact is still a tap
+candidate.
+
+```dts
+tap-movement-threshold = <8>;
+```
+
+For each absolute-coordinate update, the driver adds:
+
+```text
+path += max(abs(x - previous_x), abs(y - previous_y))
+```
+
+Using path length rejects a finger that moves away and returns to its starting
+point. When tap-to-drag is enabled, the driver also writes this value to the
+IQS5xx Tap distance register so hardware and driver thresholds agree.
+
+- Lower values require a more stationary tap and reduce false taps.
+- Higher values tolerate finger roll and release-coordinate movement.
+- Values that are too low make tapping difficult on a noisy surface.
+
+While movement remains under this threshold, raw relative samples are buffered.
+A valid tap discards them as jitter. Invalidated movement replays each sample
+through the existing smoothing and gain path in its original order, then emits
+the combined X/Y result as one synchronized report. This preserves filter state
+without overflowing Zephyr's input queue.
+
+The current naan_jumbobite value is 48.
+
+### `tap-drag-window-ms`
+
+**Driver default:** `220` ms
+
+This is the decision window after a valid first tap.
+
+```dts
+tap-drag-window-ms = <220>;
+```
+
+If no qualifying second touch arrives before the timeout, the driver reports
+one left click. Therefore this value is also the intentional single-tap click
+latency while tap-to-drag is enabled.
+
+- Lower values make single clicks feel faster but require quicker double taps.
+- Higher values make tap-to-drag easier but delay every single tap.
+
+This uses one delayed work item and does not poll or repeatedly wake the MCU.
+The current naan_jumbobite value is 220 ms.
+
+### `tap-drag-distance`
+
+**Driver default:** `80` trackpad pixels
+
+This is the maximum distance between the first tap location and the initial
+location of the second touch.
+
+```dts
+tap-drag-distance = <80>;
+```
+
+Distance is:
+
+```text
+max(abs(second_x - first_x), abs(second_y - first_y))
+```
+
+- Lower values require both contacts to occur in nearly the same place.
+- Higher values help on a small pad but can join two unrelated contacts.
+
+A second touch outside this distance commits the pending first click and is
+treated as a new first contact, not as continuation of the pending tap. The
+current naan_jumbobite value is 80.
+
+### `tap-drag-stationary-ms`
+
+**Driver default:** `40` ms
+
+This is the minimum time the second touch must remain inside
+`tap-movement-threshold` before its later movement can start dragging.
+
+```dts
+tap-drag-stationary-ms = <40>;
+```
+
+Movement crossing the threshold before this time is ordinary pointer movement.
+After this time, crossing the threshold sends left-button down before replaying
+the buffered movement.
+
+- Lower values make dragging engage faster but admit more accidental sequences.
+- Higher values demand a clearer second tap but add drag-start latency.
+- This delay does not affect normal pointer movement outside a tap candidate.
+
+The current naan_jumbobite value is 40 ms.
 
 ### `press-and-hold-time`
 
@@ -250,7 +380,7 @@ Lower values reduce accidental continuation but provide less time to reposition
 a finger. Higher values help on a small trackpad but can leave an object
 attached to the pointer longer than expected.
 
-Suggested range: 200 to 400 ms. The current naan_jumbobite value is 300 ms.
+Suggested range: 200 to 400 ms. The current naan_jumbobite value is 200 ms.
 
 ## Scroll Direction
 
@@ -311,7 +441,7 @@ Intuitive behavior:
 A value of 0 is treated as 1 internally, but it should be avoided because it
 makes the overlay misleading.
 
-The current naan_jumbobite value is 8.
+The current naan_jumbobite value is 4.
 
 ### `scroll-axis-lock-threshold`
 
@@ -527,7 +657,7 @@ Intuitive behavior:
 
 Values of 0 are clamped to 1. Values above 256 are clamped to 256.
 
-The current naan_jumbobite value is 96.
+The current naan_jumbobite value is 64.
 
 ### `motion-filter-alpha-fast`
 
@@ -669,9 +799,12 @@ At the time this guide was written, the shield uses:
 
 ```dts
 one-finger-tap;
-press-and-hold;
-tap-time-ms = <50>;
-press-and-hold-time = <150>;
+tap-to-drag;
+tap-time-ms = <150>;
+tap-movement-threshold = <48>;
+tap-drag-window-ms = <220>;
+tap-drag-distance = <80>;
+tap-drag-stationary-ms = <40>;
 drag-release-delay-ms = <200>;
 two-finger-tap;
 
@@ -693,7 +826,8 @@ pointer-scale-threshold = <12>;
 switch-xy;
 ```
 
-The effective press-and-hold activation time is approximately 200 ms.
+Single taps are reported after a 220 ms decision window. A qualifying second
+touch must remain stationary for 40 ms before movement can start a drag.
 
 ## Symptom-Based Tuning
 
@@ -732,14 +866,38 @@ Try one change at a time:
 2. Configure a nonzero `tap-time-ms` so the total is deterministic.
 3. Keep the finger nearly still until hold activates; exceeding tap distance
    cancels the gesture.
-4. Use the USB logging firmware and check the startup threshold line.
+4. Remove `tap-to-drag`; it intentionally takes ownership from hardware hold.
+5. Use the USB logging firmware and check the startup threshold line.
 
 ### Taps frequently fail
 
 1. Raise `tap-time-ms`.
-2. Tap with less movement.
-3. Remember that the current driver does not expose the IQS5xx tap-distance
-   register.
+2. Raise `tap-movement-threshold` slightly.
+3. Tap with less movement.
+4. Check the startup log for the programmed time and movement threshold.
+
+### Moving contacts are still recognized as taps
+
+Lower `tap-movement-threshold`. It measures cumulative movement, so moving
+away and returning is still rejected.
+
+### Single taps feel delayed
+
+Lower `tap-drag-window-ms`. This reduces click latency but also shortens the
+time available to begin a second touch.
+
+### Intentional tap-to-drag does not start
+
+1. Begin the second touch closer to the first or raise `tap-drag-distance`.
+2. Keep the second touch still briefly before moving.
+3. Lower `tap-drag-stationary-ms` in 5 to 10 ms steps.
+4. Raise `tap-movement-threshold` slightly if finger roll rejects the contact.
+
+### Fast touch-move sequences start dragging accidentally
+
+1. Raise `tap-drag-stationary-ms`.
+2. Lower `tap-movement-threshold`.
+3. Lower `tap-drag-distance` if unrelated contacts are being joined.
 
 ### Drag continuation releases too soon
 
@@ -771,10 +929,19 @@ selection.
 ## Battery And Performance Notes
 
 - Pointer and scroll processing are event-driven. The driver does not poll.
+- Event mode allows the MCU to sleep until RDY signals a real trackpad or
+  gesture event.
+- Tap-to-drag uses one delayed work item only while a first tap awaits a second
+  touch; there is no periodic timer.
+- Tap candidates buffer at most 16 raw X/Y samples, using 64 bytes of RAM.
+- Tap-to-drag reads gesture state, finger count, relative movement, and absolute
+  position in one contiguous 13-byte I2C burst per event.
+- Synthetic clicks send synchronized press/release reports immediately. A
+  delayed work item is used only to retry a rare failed button release.
 - Drag continuation uses one delayed work item per lift, not a periodic timer.
 - The event-state burst includes finger count, so drag continuation adds one
   byte but no additional I2C transaction.
-- Tap/hold register verification happens only during initialization.
+- Tap time, distance, and hold verification happens only during initialization.
 - 400 kHz I2C reduces active transfer time when the electrical design supports
   it.
 - USB debug logging increases firmware size and active processing. Use a
@@ -782,4 +949,23 @@ selection.
 - Stronger or weaker arithmetic filtering has a negligible battery difference
   compared with the trackpad, radio, display, RGB, and logging. Tune filtering
   for feel rather than power.
+
+### TPS43 sleep and wake behavior
+
+The driver leaves the TPS43/IQS572 automatic Active, Idle, LP1, and LP2 report
+rates and timeouts at the module's non-volatile factory values. This is
+intentional: those settings are supplied for the module's electrode layout and
+provide proximity wake from low power.
+
+The driver does not place the sensor into the separate suspend state. Suspend
+uses less than 1 uA, but touch cannot wake it by itself; waking requires the
+SW_IN pin or a special two-attempt I2C sequence followed by a trackpad reseed.
+That behavior is a poor fit for an always-available keyboard trackpad unless
+extra wake hardware and system-level power management are provided.
+
+Low-power touch wake latency is mainly bounded by the factory LP1/LP2 scan
+period. Do not overwrite those rates merely to chase a lower current number:
+longer periods save sensor power but make the first touch after idle feel
+delayed. Measure both current and first-motion latency on the physical module
+before changing its non-volatile profile.
 

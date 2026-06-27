@@ -82,6 +82,7 @@
 
 // Gesture times in ms, each 2 registers wide.
 #define IQS5XX_TAP_TIME 0x06B9
+#define IQS5XX_TAP_DISTANCE 0x06BB
 #define IQS5XX_HOLD_TIME 0x06BD
 
 // Mouse button helpers.
@@ -91,6 +92,8 @@
 #define LEFT_BUTTON_CODE INPUT_BTN_0
 #define RIGHT_BUTTON_CODE INPUT_BTN_0 + 1
 #define MIDDLE_BUTTON_CODE INPUT_BTN_0 + 2
+
+#define IQS5XX_TAP_MOTION_BUFFER_SIZE 16
 
 // These 2 registers have the same bit map.
 // The first one configures the gestures,
@@ -115,9 +118,14 @@ struct iqs5xx_config {
 
     // Gesture configuration.
     bool one_finger_tap;
+    bool tap_to_drag;
     bool press_and_hold;
     bool two_finger_tap;
     uint16_t tap_time_ms;
+    uint16_t tap_movement_threshold;
+    uint16_t tap_drag_window_ms;
+    uint16_t tap_drag_distance;
+    uint16_t tap_drag_stationary_ms;
     uint16_t press_and_hold_time;
     uint16_t drag_release_delay_ms;
 
@@ -154,6 +162,18 @@ enum iqs5xx_drag_state {
     IQS5XX_DRAG_GRACE,
 };
 
+enum iqs5xx_tap_state {
+    IQS5XX_TAP_IDLE,
+    IQS5XX_TAP_FIRST_TOUCH,
+    IQS5XX_TAP_WAIT_SECOND,
+    IQS5XX_TAP_SECOND_TOUCH,
+};
+
+struct iqs5xx_motion_sample {
+    int16_t x;
+    int16_t y;
+};
+
 enum iqs5xx_scroll_axis {
     IQS5XX_SCROLL_AXIS_NONE,
     IQS5XX_SCROLL_AXIS_X,
@@ -165,13 +185,24 @@ struct iqs5xx_data {
     struct gpio_callback rdy_cb;
     struct k_work work;
     struct k_work_delayable button_release_work;
+    struct k_work_delayable tap_timeout_work;
     struct k_work_delayable drag_release_work;
     // TODO: Pack flags into a bitfield to save space.
     bool initialized;
     // Flag to indicate if the button was pressed in a previous cycle.
     uint8_t buttons_pressed;
     enum iqs5xx_drag_state drag_state;
+    enum iqs5xx_tap_state tap_state;
     enum iqs5xx_scroll_axis scroll_axis;
+    uint8_t previous_num_fingers;
+    uint16_t tap_last_x;
+    uint16_t tap_last_y;
+    uint16_t first_tap_x;
+    uint16_t first_tap_y;
+    uint32_t tap_path_length;
+    int64_t second_touch_started_at;
+    struct iqs5xx_motion_sample tap_motion_buffer[IQS5XX_TAP_MOTION_BUFFER_SIZE];
+    uint8_t tap_motion_count;
     // Scroll accumulators.
     int32_t scroll_x_acc;
     int32_t scroll_y_acc;

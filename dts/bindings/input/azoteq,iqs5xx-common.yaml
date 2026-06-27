@@ -11,15 +11,55 @@ properties:
     type: boolean
     description: "Register single finger tap gestures and report them as a left click"
 
+  tap-to-drag:
+    type: boolean
+    description: |
+      Enable driver-owned delayed tap, double-tap, and tap-to-drag recognition.
+      Requires one-finger-tap. This takes precedence over press-and-hold so the
+      hardware and driver do not compete for drag ownership.
+
+  tap-movement-threshold:
+    type: int
+    description: |
+      Maximum cumulative absolute-coordinate movement allowed while recognizing
+      a tap, in trackpad pixels. The same value is programmed into the IQS5xx
+      Tap distance register when tap-to-drag is enabled.
+    default: 10
+
+  tap-drag-window-ms:
+    type: int
+    description: |
+      Time after a valid first tap in which a nearby second touch can become a
+      double tap or tap-to-drag. The first click is reported when this expires.
+    default: 220
+
+  tap-drag-distance:
+    type: int
+    description: |
+      Maximum absolute-coordinate distance between the first tap and second
+      touch, in trackpad pixels.
+    default: 80
+
+  tap-drag-stationary-ms:
+    type: int
+    description: |
+      Minimum time the second touch must remain within tap-movement-threshold
+      before movement can start a drag. Earlier movement becomes normal pointer
+      motion.
+    default: 40
+
   press-and-hold:
     type: boolean
-    description: "Register press and hold gestures and report them as a left click until released"
+    description: |
+      Register the hardware press-and-hold gesture and report it as a held left
+      button. Ignored for drag ownership when tap-to-drag is enabled.
 
   tap-time-ms:
     type: int
     description: |
-      Tap gesture window in ms. Press-and-hold activates after tap-time-ms plus
-      press-and-hold-time. Set to 0 to preserve the trackpad's configured value.
+      Maximum hardware tap duration in ms. Press-and-hold activates after
+      tap-time-ms plus press-and-hold-time. Set to 0 to preserve the trackpad's
+      configured value.
     default: 0
 
   press-and-hold-time:

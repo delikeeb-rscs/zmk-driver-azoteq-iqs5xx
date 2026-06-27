@@ -21,7 +21,8 @@ Feel free to send a pull request if you test with any of the following models:
 - Trackpad movement.
 - Single finger tap: Reported as a left click.
 - Two finger tap: Reported as a right click.
-- Press and hold: Reported as a continuous left click, with optional lift-and-resume drag.
+- Tap-to-drag with delayed single-click decisions and buffered motion.
+- Legacy press and hold, with optional lift-and-resume drag.
 - Vertical scroll.
 - Horizontal scroll.
 
@@ -53,10 +54,13 @@ Feel free to send a pull request if you test with any of the following models:
          * See: dts/bindings/input/azoteq,iqs5xx-common.yaml for a full list.
          */
         one-finger-tap;
-        press-and-hold;
-        tap-time-ms = <150>;
-        press-and-hold-time = <20>;
-        drag-release-delay-ms = <300>;
+        tap-to-drag;
+        tap-time-ms = <50>;
+        tap-movement-threshold = <8>;
+        tap-drag-window-ms = <220>;
+        tap-drag-distance = <80>;
+        tap-drag-stationary-ms = <40>;
+        drag-release-delay-ms = <200>;
         two-finger-tap;
 
         scroll;
