@@ -577,33 +577,91 @@ The switch is immediate rather than gradual. Keep the difference between the
 two alpha values reasonable to avoid a noticeable response change at the
 threshold.
 
-The current naan_jumbobite value is 10.
+The current naan_jumbobite value is 12.
 
 ### `pointer-scale-percent`
 
 **Driver default:** `100`
 
-This scales pointer movement after filtering.
+This is the legacy constant pointer scale. It remains available for existing
+overlays and is used as the fallback for both slow and fast scale when the new
+properties are omitted.
 
 ```dts
 pointer-scale-percent = <90>;
 ```
 
-Examples:
+An overlay using only this property keeps the original constant-gain behavior.
+The current naan_jumbobite profile uses the three properties below instead.
 
-- 80 reports approximately 80 percent of filtered movement.
-- 90 reports approximately 90 percent.
-- 100 keeps the filtered magnitude unchanged.
-- 120 reports approximately 120 percent.
+### `pointer-scale-percent-slow`
+
+**Fallback:** `pointer-scale-percent`
+
+This is the pointer scale used at zero raw movement magnitude.
+
+```dts
+pointer-scale-percent-slow = <80>;
+```
+
+Lowering this value reduces cursor gain during precise finger movement without
+making fast movement slower. Avoid very low values because HID movement is
+reported in whole counts, although the driver preserves fractional remainders
+between reports.
+
+The current naan_jumbobite value is 80.
+
+### `pointer-scale-percent-fast`
+
+**Fallback:** `pointer-scale-percent`
+
+This is the pointer scale used at or above `pointer-scale-threshold`.
+
+```dts
+pointer-scale-percent-fast = <90>;
+```
+
+This normally controls deliberate medium and fast movement. The current
+naan_jumbobite value is 90, preserving its previous top-end cursor speed.
+
+### `pointer-scale-threshold`
+
+**Driver default:** `10` raw counts
+
+This controls how quickly gain rises from the slow scale to the fast scale.
+
+```dts
+pointer-scale-threshold = <12>;
+```
+
+The driver calculates movement magnitude as:
+
+```text
+magnitude = max(abs(raw_x), abs(raw_y))
+```
+
+Below the threshold, scale is interpolated linearly:
+
+```text
+scale = slow + (fast - slow) * magnitude / threshold
+```
+
+At or above the threshold, the fast scale is used. A threshold of `0` always
+uses the fast scale. One shared scale is applied to X and Y, so diagonal
+direction is not distorted.
+
+With the current 80/90/12 profile:
+
+- Tiny movement is close to 80 percent.
+- Movement halfway to the threshold is approximately 85 percent.
+- Movement of 12 raw counts or more uses 90 percent.
 
 Fractional output is retained between reports, so scaling below 100 does not
 simply discard every small movement. However, HID output is still made of whole
 counts, and very low scales can produce uneven event spacing.
 
-Use this for overall cursor speed after the filter feels correct. The host's
-mouse-speed and acceleration settings still apply afterward.
-
-The current naan_jumbobite value is 90.
+The gain curve is independent of the smoothing alpha selection. The host's
+mouse-speed and acceleration settings still apply after this driver processing.
 
 ## Current naan_jumbobite Profile
 
@@ -612,23 +670,25 @@ At the time this guide was written, the shield uses:
 ```dts
 one-finger-tap;
 press-and-hold;
-tap-time-ms = <150>;
-press-and-hold-time = <50>;
-drag-release-delay-ms = <300>;
+tap-time-ms = <50>;
+press-and-hold-time = <150>;
+drag-release-delay-ms = <200>;
 two-finger-tap;
 
 scroll;
-scroll-divisor = <8>;
+scroll-divisor = <4>;
 scroll-axis-lock-threshold = <6>;
 scroll-accel-threshold = <18>;
 scroll-accel-percent = <140>;
 
 bottom-beta = <3>;
 stationary-threshold = <2>;
-motion-filter-alpha = <96>;
+motion-filter-alpha = <64>;
 motion-filter-alpha-fast = <224>;
-motion-filter-threshold = <10>;
-pointer-scale-percent = <90>;
+motion-filter-threshold = <12>;
+pointer-scale-percent-slow = <80>;
+pointer-scale-percent-fast = <90>;
+pointer-scale-threshold = <12>;
 
 switch-xy;
 ```
@@ -644,7 +704,7 @@ Try one change at a time:
 1. Lower `motion-filter-alpha` by 16 to 32.
 2. Lower `bottom-beta` slightly.
 3. If resting jitter is present, raise `stationary-threshold` by 1.
-4. Avoid reducing `pointer-scale-percent` too far; fractional HID output can
+4. Avoid reducing `pointer-scale-percent-slow` too far; fractional HID output can
    feel uneven at very low scales.
 
 ### Slow movement has a dead zone
@@ -655,7 +715,7 @@ Try one change at a time:
 
 ### Fast pointer movement is too fast
 
-1. Reduce `pointer-scale-percent`.
+1. Reduce `pointer-scale-percent-fast`.
 2. Reduce `motion-filter-alpha-fast`.
 3. Raise `motion-filter-threshold` so fast filtering engages later.
 4. Check operating-system pointer acceleration.
@@ -664,7 +724,7 @@ Try one change at a time:
 
 1. Raise `motion-filter-alpha-fast`.
 2. Lower `motion-filter-threshold`.
-3. Keep `pointer-scale-percent` unchanged until lag is corrected.
+3. Keep `pointer-scale-percent-fast` unchanged until lag is corrected.
 
 ### Press-and-hold seems unaffected by its value
 

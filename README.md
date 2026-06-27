@@ -72,7 +72,9 @@ Feel free to send a pull request if you test with any of the following models:
         motion-filter-alpha = <96>;
         motion-filter-alpha-fast = <224>;
         motion-filter-threshold = <10>;
-        pointer-scale-percent = <90>;
+        pointer-scale-percent-slow = <80>;
+        pointer-scale-percent-fast = <90>;
+        pointer-scale-threshold = <12>;
 
         switch-xy;
     };
